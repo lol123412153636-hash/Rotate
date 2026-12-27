@@ -1,0 +1,58 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GRADLE_VERSION: "8.9"
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Find the project (subfolder or zip both work)
+        run: |
+          search() { find . -name 'settings.gradle*' -not -path './.git/*' | head -n 1; }
+          FOUND=$(search)
+          if [ -z "$FOUND" ]; then
+            find . -name '*.zip' -not -path './.git/*' -exec unzip -oq {} -d _unzipped \;
+            FOUND=$(search)
+          fi
+          if [ -z "$FOUND" ]; then
+            echo "::error::No settings.gradle found. Upload RotateOff.zip to the repo. Files present:"
+            find . -type f -not -path './.git/*'
+            exit 1
+          fi
+          echo "PROJECT_DIR=$(dirname "$FOUND")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download Gradle from mirrors (checksum verified)
+        run: |
+          FILE="gradle-${GRADLE_VERSION}-bin.zip"
+          SUM=$(curl -fsSL --retry 3 "https://services.gradle.org/distributions/${FILE}.sha256")
+          for BASE in https://mirrors.cloud.tencent.com/gradle \
+                      https://repo.huaweicloud.com/gradle \
+                      https://services.gradle.org/distributions; do
+            if curl -fL --connect-timeout 15 --max-time 180 -o "$FILE" "$BASE/$FILE" \
+               && echo "$SUM  $FILE" | sha256sum -c -; then
+              break
+            fi
+            rm -f "$FILE"
+          done
+          unzip -q "$FILE" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: gradle --no-daemon -p "$PROJECT_DIR" :app:assembleDebug
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: RotateOff-apk
+          path: '**/build/outputs/apk/debug/*.apk'
+          if-no-files-found: error
